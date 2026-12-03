@@ -1,0 +1,34 @@
+# Windows / macOS / Linux 跨平台一鍵啟動：SporeFlow (向量引擎) + SporeVault (儲存庫與網頁介面)
+# 所有對外埠預設僅綁定宿主機 127.0.0.1，避免暴露至區域網路或公網。
+services:
+  sporeflow:
+    image: ghcr.io/exefncs2/sporeflow:latest
+    container_name: sporeflow
+    command: ["--web"]
+    ports:
+      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:9090:9090"
+    restart: unless-stopped
+
+  sporevault:
+    image: ghcr.io/exefncs2/sporevault:latest
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: sporevault
+    depends_on:
+      - sporeflow
+    environment:
+      SPOREFLOW_HTTP_ADDR: "sporeflow:8080"
+      SPOREFLOW_BINARY_ADDR: "sporeflow:9090"
+      SPOREVAULT_UI_ADDR: "0.0.0.0:8081"
+      SPOREVAULT_DB_PATH: "/data/vault.svdb"
+    volumes:
+      - sporevault-data:/data
+    ports:
+      - "127.0.0.1:8081:8081"
+    command: ["ui"]
+    restart: unless-stopped
+
+volumes:
+  sporevault-data:
