@@ -180,20 +180,35 @@ impl SporeVault {
                 vector,
             });
         }
+
+        // B 端升級：掃描同目錄 packs/*.mfb（5 道 Fail-Closed 嚴格驗證，通過才擴大載入，不污染 vault.svdb）
+        if let Some(parent) = path.parent() {
+            let packs_dir = parent.join("packs");
+            if packs_dir.is_dir() {
+                load_verified_mfb_packs(&packs_dir, &mut records);
+            }
+        }
+
         Ok(Self { records })
     }
 
     /// 原子寫入單檔二進位 vault.svdb（v3 格式：鎖死 ID + 強制 ms 時間戳 + 叢集 + #hashtag 旗幟）
+    /// 僅落盤母庫紀錄，自動排除唯讀掛載的外掛包（source 以 "pack:" 開頭者）。
     pub fn save(&self, path: &Path) -> io::Result<()> {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
+        let persistent: Vec<&VaultRecord> = self
+            .records
+            .iter()
+            .filter(|r| !r.source.starts_with("pack:"))
+            .collect();
         let tmp_path = path.with_extension("svdb.tmp");
         {
             let mut f = File::create(&tmp_path)?;
             f.write_all(VAULT_MAGIC_V3)?;
-            f.write_all(&(self.records.len() as u32).to_le_bytes())?;
-            for rec in &self.records {
+            f.write_all(&(persistent.len() as u32).to_le_bytes())?;
+            for rec in persistent {
                 f.write_all(&rec.id.to_le_bytes())?;
                 f.write_all(&rec.created_at_ms.to_le_bytes())?;
                 let cb = rec.cluster.as_bytes();
@@ -715,4 +730,112 @@ fn is_text_like_file(path: &Path) -> bool {
         ext.to_ascii_lowercase().as_str(),
         "txt" | "md" | "rs" | "py" | "js" | "ts" | "json" | "yaml" | "yml" | "toml" | "log" | "sh" | "container"
     )
+}
+
+// ── 多表外掛知識包（packs/*.mfb）5 道 Fail-Closed 嚴格驗證載入器 ────────────────
+const MAX_MFB_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_MFB_FILES: usize = 64;
+const MAX_MFB_FIELD: usize = 64 * 1024;
+
+fn load_verified_mfb_packs(packs_dir: &Path, records: &mut Vec<VaultRecord>) {
+    let Ok(entries) = fs::read_dir(packs_dir) else {
+        return;
+    };
+    let mut loaded_files = 0usize;
+    let now_ms = now_epoch_ms();
+    for entry in entries.flatten() {
+        if loaded_files >= MAX_MFB_FILES {
+            break;
+        }
+        let p = entry.path();
+        if p.extension().and_then(|s| s.to_str()) != Some("mfb") {
+            continue;
+        }
+        let fname = p.file_name().and_then(|s| s.to_str()).unwrap_or("unknown");
+        let table = p.file_stem().and_then(|s| s.to_str()).unwrap_or("unknown");
+
+        // 閘門 1：拒符號連結與非一般檔案
+        let Ok(meta) = fs::symlink_metadata(&p) else {
+            continue;
+        };
+        if !meta.file_type().is_file() {
+            eprintln!("[SporeVault][PACK_REJECT] {}: not a regular file", fname);
+            continue;
+        }
+        // 閘門 2：單檔體積夾限
+        if meta.len() < 4 || meta.len() > MAX_MFB_BYTES {
+            eprintln!("[SporeVault][PACK_REJECT] {}: invalid size {}B", fname, meta.len());
+            continue;
+        }
+        let Ok(data) = fs::read(&p) else {
+            continue;
+        };
+        // 閘門 3：Magic Header 必須為 MFB1
+        if &data[..4] != b"MFB1" {
+            eprintln!("[SporeVault][PACK_REJECT] {}: bad magic header", fname);
+            continue;
+        }
+        // 閘門 4：結構完整性與 UTF-8 驗證（任何損毀整包拒吃）
+        let mut pos = 4usize;
+        let mut parsed = Vec::new();
+        let mut valid = true;
+        while pos < data.len() {
+            if pos + 4 > data.len() {
+                valid = false;
+                break;
+            }
+            let q_len = u32::from_le_bytes(data[pos..pos + 4].try_into().unwrap()) as usize;
+            pos += 4;
+            if q_len == 0 || q_len > MAX_MFB_FIELD || pos + q_len > data.len() {
+                valid = false;
+                break;
+            }
+            let Ok(q) = std::str::from_utf8(&data[pos..pos + q_len]) else {
+                valid = false;
+                break;
+            };
+            pos += q_len;
+
+            if pos + 4 > data.len() {
+                valid = false;
+                break;
+            }
+            let a_len = u32::from_le_bytes(data[pos..pos + 4].try_into().unwrap()) as usize;
+            pos += 4;
+            if a_len == 0 || a_len > MAX_MFB_FIELD || pos + a_len > data.len() {
+                valid = false;
+                break;
+            }
+            let Ok(a) = std::str::from_utf8(&data[pos..pos + a_len]) else {
+                valid = false;
+                break;
+            };
+            pos += a_len;
+            parsed.push((q.to_string(), a.to_string()));
+        }
+
+        if !valid {
+            eprintln!("[SporeVault][PACK_REJECT] {}: corrupted/truncated binary or invalid UTF-8", fname);
+            continue;
+        }
+
+        // 閘門 5：唯讀擴大掛載（cluster="pack:<table_name>"，source="pack:<fname>"）
+        let row_cnt = parsed.len();
+        for (q, a) in parsed {
+            let id = records.len() as u32 + 1;
+            let text = format!("[表:{}] Q: {} | A: {}", table, q, a);
+            let vector = encode_text_to_128d(&text);
+            records.push(VaultRecord {
+                id,
+                created_at_ms: now_ms,
+                cluster: format!("pack:{}", table),
+                tags: vec![format!("#{}", table)],
+                source: format!("pack:{}", fname),
+                text,
+                vector,
+            });
+        }
+        loaded_files += 1;
+        eprintln!("[SporeVault][PACK_MOUNTED] pack:{} ({} rows)", table, row_cnt);
+    }
 }

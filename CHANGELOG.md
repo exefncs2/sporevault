@@ -2,6 +2,12 @@
 
 本文件記錄 **SporeVault** 的所有重要版本更新。格式參考 [Keep a Changelog](https://keepachangelog.com/zh-TW/1.1.0/)，版本號遵循語意化版本（Semantic Versioning）。
 
+## [v1.0.2] - 2026-12-14
+
+### 新增功能與安全隔離
+- `src/core.rs` 新增同目錄 `packs/*.mfb` 外掛知識包 5 道 Fail-Closed 嚴格驗證載入器（限制單檔上限 32 MiB、最多 64 檔、欄位上限 64 KiB）。
+- `SporeVault::save` 落盤 `vault.svdb` 時自動過濾 `source` 以 `pack:` 開頭的唯讀外掛紀錄，確保母庫不被外掛包污染。
+
 ## [v1.0.1] - 2026-12-02
 
 ### 容器化與跨平台聯動
