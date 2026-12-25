@@ -561,9 +561,44 @@ fn handle_ui_client(mut stream: TcpStream, state: Arc<Mutex<SporeVault>>, vault_
     let mut parts = first_line.split_whitespace();
     let method = parts.next().unwrap_or("");
     let path = parts.next().unwrap_or("/");
+    let header_block = h_end
+        .map(|p| String::from_utf8_lossy(&buf[..p]).into_owned())
+        .unwrap_or_default();
     let body = h_end
         .map(|p| String::from_utf8_lossy(&buf[(p + 4).min(total)..total]).into_owned())
         .unwrap_or_default();
+
+    // 安全閘門：攔截跨站 CSRF / DNS Rebinding（對所有 POST 寫入與清空端點強制檢查 Host / Origin）
+    if method == "POST" {
+        let mut host_ok = false;
+        let mut origin_ok = true;
+        for line in header_block.lines().skip(1) {
+            let low = line.to_ascii_lowercase();
+            if let Some(val) = low.strip_prefix("host:") {
+                let h = val.trim();
+                let bare = h.split(':').next().unwrap_or(h);
+                host_ok = bare == "127.0.0.1" || bare == "localhost" || h.starts_with("[::1]");
+            } else if let Some(val) = low.strip_prefix("origin:") {
+                let o = val.trim();
+                origin_ok = o.starts_with("http://127.0.0.1:")
+                    || o.starts_with("http://localhost:")
+                    || o == "http://127.0.0.1"
+                    || o == "http://localhost"
+                    || o.starts_with("http://[::1]:");
+            }
+        }
+        if !host_ok || !origin_ok {
+            eprintln!("[ERROR][sporevault.http] ORIGIN_HOST_BLOCKED method={} path={}", method, path);
+            let body = r#"{"ok":false,"code":"ORIGIN_HOST_BLOCKED","source":"sporevault.http","message":"跨站或異常 Host 請求已攔截"}"#;
+            let resp = format!(
+                "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = stream.write_all(resp.as_bytes());
+            return;
+        }
+    }
 
     // 1. 分頁瀏覽 API（含叢集、#hashtag、檔案與真分頁）
     if method == "GET" && path.starts_with("/api/records") {
