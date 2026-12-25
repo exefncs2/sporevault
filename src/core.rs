@@ -441,7 +441,7 @@ impl SporeVault {
     }
 }
 
-/// 維持單條 :9090 長連線的高速純二進位直通客戶端（零 HTTP 開銷、零重複握手）
+/// 維持單條 :9090 長連線的高速純二進位直通用戶端（零 HTTP 開銷、零重複握手）
 pub struct DirectConduitClient {
     sock: TcpStream,
 }
