@@ -781,6 +781,12 @@ fn handle_ui_client(mut stream: TcpStream, state: Arc<Mutex<SporeVault>>, vault_
                     continue;
                 }
                 if let Some(rec) = guard.get(id) {
+                    if !cluster_filter.is_empty() && rec.cluster != cluster_filter {
+                        continue;
+                    }
+                    if !tag_filter.is_empty() && !rec.tags.iter().any(|t| t == &tag_filter) {
+                        continue;
+                    }
                     hits_json.push(format!(
                         "{{\"id\":{},\"cluster\":\"{}\",\"tags\":[{}],\"score\":{:.4},\"source\":\"{}\",\"created_str\":\"{}\",\"text\":\"{}\"}}",
                         rec.id,

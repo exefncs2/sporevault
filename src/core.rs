@@ -354,7 +354,12 @@ impl SporeVault {
 
     /// O(1) 依 ID 取出原文紀錄（已清除之墓碑回傳 None）
     pub fn get(&self, id: u32) -> Option<&VaultRecord> {
-        self.records.get(id as usize).filter(|r| !r.is_purged())
+        if let Some(r) = self.records.get(id as usize) {
+            if r.id == id && !r.is_purged() {
+                return Some(r);
+            }
+        }
+        self.records.iter().find(|r| r.id == id && !r.is_purged())
     }
 
     /// 有效（未清除）紀錄總數
